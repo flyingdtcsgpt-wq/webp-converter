@@ -251,6 +251,7 @@ python app.py
 | `webp_core.py` | 변환 엔진 (자르기, 리사이즈, 스마트 최적화, 메타데이터 처리) |
 | `crop_editor.py` | 개별 자르기 미리보기 창 |
 | `video_core.py` | 영상 변환 엔진 (ffmpeg, VMAF 기반 스마트 최적화) |
+| `tests/smoke_video.py` | 영상 엔진 동작 확인 (빌드 때 윈도우·맥에서 자동 실행) |
 | `docs/INTEGRATION.md` | **다른 프로그램(뷰어 등)에 넣기 위한 연동·이식 가이드** (알고리즘·수치·API) |
 | `build_windows.bat` / `build_mac.sh` | 포터블 실행 파일 빌드 스크립트 (PyInstaller) |
 | `installer.iss` | Windows 설치 파일 설정 (Inno Setup) |

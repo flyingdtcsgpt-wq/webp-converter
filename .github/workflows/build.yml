@@ -36,6 +36,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Video engine smoke test
+        env:
+          PYTHONUTF8: "1"
+        run: python tests/smoke_video.py
+
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
