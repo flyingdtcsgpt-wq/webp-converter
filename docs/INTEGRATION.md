@@ -461,3 +461,72 @@ box = ((sx0 - img_left) / img_w_on_screen, (sy0 - img_top) / img_h_on_screen,
 - 스마트 결과가 실제로 목표 SSIM 을 넘는지 (엔진과 독립적인 정식 슬라이딩 창 SSIM 으로 검증)
 - 동시 변환 63장(4천만 화소 포함) 파일명 충돌 없음, 압축 파일 4종(한글 CP949 ZIP 포함), 임시 폴더 정리
 - 메타데이터 72개 조합
+
+---
+
+## 15. 영상 엔진 (`video_core.py`)
+
+ffmpeg 를 별도 프로세스로 실행한다. 함께 배포하는 ffmpeg 는 PyPI `imageio-ffmpeg`(0.8.x, ffmpeg 9.0) 에 들어 있는 것으로,
+**libx264·libvmaf·zscale/tonemap·AAC 는 모든 플랫폼에 있고, SVT-AV1 은 Linux·Mac(Apple Silicon) 에만** 있다
+(Windows·Mac(인텔)은 AV1 을 느린 libaom 으로 인코딩, 실측 약 3.6배 느림). ffprobe 는 들어 있지 않아 `ffmpeg -i` 출력을 파싱한다.
+
+### 15.1 API
+
+```python
+import video_core as vc
+s = vc.VideoSettings(codec="h264", mode="smart", level="best", max_short_side=1080, max_fps=0,
+                     audio="auto", keep_metadata=False, output_dir="/out")
+r = vc.convert_video("/in/clip.mov", s, progress=lambda f, what: ..., cancel=threading.Event())
+# r.outputs = [(경로, 크기, 설명, 코덱)], r.dst, r.orig_bytes, r.new_bytes, r.detail, r.error
+vc.available(); vc.capabilities()   # ffmpeg 유무, {'h264','av1':'svt'|'aom'|None,'vmaf','tonemap'}
+vc.probe(path)                      # 길이·코덱·크기·fps·회전·HDR·소리
+```
+
+### 15.2 코덱 선택 근거 (실측: 실제 촬영 영상 6개 × 코덱 5종 × 품질 5단계, VMAF 기준 BD-rate)
+
+| 코덱 | 같은 VMAF 에서 H.264 대비 용량 | 인코딩 시간 |
+|---|---|---|
+| H.265 (x265 medium) | −36% | 1.1배 |
+| VP9 (libvpx cpu-used 2) | −31% | 2.6배 |
+| **AV1 (SVT-AV1 preset 6)** | **−55%** | 1.2배 |
+| AV1 (libaom cpu-used 6) | −59% | 4.3배 |
+
+브라우저 지원 (caniuse 원본 데이터, 2026-12): H.264 97.5%, VP9(WebM) 96.7%, AV1 81% + 부분 15%(애플은 하드웨어 디코더 기기만),
+HEVC 18% + 부분 77%. → 기본 H.264, 고효율 AV1, 웹 게시용 '둘 다' + `<video>` 대체 소스.
+
+### 15.3 스마트 최적화
+
+1. **표본**: 계산량 예산(1080p30 기준 8초 분량 = 해상도×fps×초) 안에서 영상 곳곳을 고르게 뽑는다 (구간 3~12개).
+   예산으로 영상의 90% 이상을 볼 수 있으면 영상 전체를 쓴다. 표본은 최종과 같은 처리(크기·fps·HDR 변환)를 거쳐 FFV1 무손실로 만든 뒤 이어붙인다.
+   - 고정 2초×3개만 쓰던 때 12.5fps 저해상도 영상에서 표본 VMAF 가 전체보다 0.6 높게 나왔다 → 예산 방식으로 변경 후 7개 영상 모두 목표 이상.
+2. **탐색**: 이미지와 같은 보간 탐색(`webp_core._search_min_q`)을 CRF 에 대해 (q = 최대CRF − CRF 로 뒤집어) 쓴다.
+   첫걸음 기울기는 CRF 1당 VMAF 0.6. 목표 = 단계 목표 + **0.3** 여유. 탐색 중 VMAF 는 `n_subsample=2` (차이 ±0.2, 1.4배 빠름).
+   - **탐색은 빠른 설정, 최종은 느린 설정**: H.264 탐색 medium / 최종 slow (같은 CRF 에서 VMAF 평균 −0.09; fast 는 −0.5, veryfast 는 −4.2 라 부적합),
+     SVT-AV1 탐색 preset 8 / 최종 6 (−0.31). 탐색 쪽 VMAF 가 약간 낮게 나오므로 최종은 목표 이상이 된다.
+   - CRF 범위: H.264 14~36 (시작 20/23/26), AV1 18~58 (시작 30/36/42). 같은 단계의 최근 결과 10개 중앙값을 다음 시작점으로.
+3. **도달 불가**: 최고 품질로도 목표 미달이면 (원본이 이미 압축돼 있음) 그 최고치 − 1 을 목표로 다시 찾는다.
+4. **원본 유지**: 원본과 같은 코덱·크기/fps/HDR 변경 없음이면, 표본 비트레이트로 추정한 결과가 원본의 95% 이상일 때 다시 압축하지 않고
+   `-c:v copy` 로 MP4 에 옮겨 담는다(faststart·메타데이터 설정은 적용). 탐색 중 '원본 비트레이트를 넘는데 목표 미달' 인 설정이 나오면 즉시 중단.
+   인코딩 후 실제 결과가 원본보다 커도 같은 조건이면 원본 유지로 바꾼다.
+
+### 15.4 반드시 지킬 함정
+
+- **VMAF 는 프레임 번호로 짝지어야 한다**: 두 입력 모두 `settb=1/90000,setpts=N*1500` 을 거쳐 libvmaf 에 넣는다.
+  `setpts=PTS-STARTPTS` 로 하면 컨테이너마다 시간 정밀도가 달라(MKV 1ms, MP4 1/19001 등) 프레임이 어긋나,
+  **무손실 영상도 VMAF 90.8** 이 나왔다 (올바르게 하면 98.6). 이 오류로 MP4 코덱들이 WebM 보다 나쁘게 측정됐었다.
+- 표본·탐색 인코딩은 `-fps_mode passthrough` 로 프레임 수를 유지한다 (VFR 휴대폰 영상).
+- libvmaf 의 `log_path` 는 필터 문자열 안에 들어가므로 윈도우 경로(콜론·역슬래시)를 피하려고 임시 폴더를 작업 폴더로 두고 상대 경로를 쓴다.
+- 윈도우에서 ffmpeg 를 부를 때 `CREATE_NO_WINDOW` 플래그 (콘솔 창 깜빡임 방지).
+- HDR(전송특성 smpte2084·arib-std-b67) → `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv`.
+- 출력: `-movflags +faststart`, H.264 `-profile:v high -pix_fmt yuv420p -tag:v avc1`, AV1 `-tag:v av01`. 크기는 짝수로.
+- 메타데이터 제거: `-map_metadata -1` (+ 스트림별), `-map_chapters -1`, `-fflags +bitexact` (위치 `©xyz`/ISO6709 제거 확인).
+
+### 15.5 실측 (4코어, H.264, 최고 화질)
+
+| 영상 | 결과 | 영상 전체 실제 VMAF | 시간 |
+|---|---|---|---|
+| 1080p30 교실 33초 (3.3Mbps) | −17% | 96.0 | 55초 |
+| 휴대폰 같은 1080p 20초 (6.3Mbps) | −62% (720p 로 줄이면 −81%) | 95.7 | 33~40초 |
+| 768×432 12.5fps 30초 | −51% | 95.7 | 11초 |
+| 720p60 65초 | −19% | 95.8 | 52초 |
+| 1080p60 76초 (1Mbps) | 원본 유지 | — | 16초 (판정만) |

@@ -453,7 +453,8 @@ def _remember_q(level: str, q: int):
         _q_hist.setdefault(level, deque(maxlen=15)).append(q)
 
 
-def _search_min_q(score, target: float, lo: int, start: int, hi: int = 100) -> int:
+def _search_min_q(score, target: float, lo: int, start: int, hi: int = 100,
+                  slope_prior: float = 0.0012) -> int:
     """score(q) >= target 인 최소 q 를 찾음 (score 는 q 에 대해 거의 단조 증가).
     측정한 SSIM 값으로 목표 지점을 보간해서 다음 후보를 고르므로 보통 3~4회면 끝남.
     목표를 만족하는 q 가 없으면 hi 반환."""
@@ -481,8 +482,8 @@ def _search_min_q(score, target: float, lo: int, start: int, hi: int = 100) -> i
         if q1 != q0 and abs(s1 - s0) > 1e-6:
             est = q0 + (target - s0) * (q1 - q0) / (s1 - s0)
             cand = int(np.ceil(est))
-        else:  # 점이 하나뿐: 경험적 기울기(품질 1당 SSIM 약 0.0012)로 목표까지 한 번에 이동
-            step = (target - pts[q]) / 0.0012
+        else:  # 점이 하나뿐: 경험적 기울기(이미지 SSIM 은 품질 1당 약 0.0012)로 목표까지 한 번에 이동
+            step = (target - pts[q]) / slope_prior
             step = max(1, min(12, int(np.ceil(abs(step)))))
             cand = q - step if pts[q] >= target else q + step
         cand = min(max(cand, b_lo), b_hi)
@@ -1007,18 +1008,20 @@ def _convert_animated(im: Image.Image, s: Settings, extra: dict, crop=None):
     return _encode(frames[0], extra, **kw), f"{detail}, {len(frames)}프레임" + _crop_label(box, s, crop), size
 
 
-def _accept(f: Path) -> bool:
-    return f.suffix.lower() in SUPPORTED_EXTS or is_archive(f)
+def _accept(f: Path, extra_exts=()) -> bool:
+    sfx = f.suffix.lower()
+    return sfx in SUPPORTED_EXTS or sfx in extra_exts or is_archive(f)
 
 
-def collect_files(paths, recursive: bool = True) -> list[Path]:
-    """이미지 파일과 압축 파일(ZIP 등)을 모음. 폴더는 하위 폴더까지."""
+def collect_files(paths, recursive: bool = True, extra_exts=()) -> list[Path]:
+    """이미지 파일과 압축 파일(ZIP 등)을 모음. 폴더는 하위 폴더까지.
+    extra_exts: 함께 모을 확장자 (예: 영상 확장자)"""
     out: list[Path] = []
     for p in map(Path, paths):
         if p.is_dir():
             it = p.rglob("*") if recursive else p.glob("*")
-            out += sorted(f for f in it if f.is_file() and _accept(f))
-        elif p.is_file() and _accept(p):
+            out += sorted(f for f in it if f.is_file() and _accept(f, extra_exts))
+        elif p.is_file() and _accept(p, extra_exts):
             out.append(p)
     seen, uniq = set(), []
     for f in out:

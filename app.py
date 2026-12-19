@@ -7,6 +7,7 @@ import queue
 import subprocess
 import sys
 import threading
+from typing import Optional
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +15,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import webp_core as core
+import video_core as vcore
 from crop_editor import CropEditor
 
 try:  # 드래그 앤 드롭 (선택)
@@ -34,6 +36,7 @@ HELP_TOPICS = {
             "• [파일 추가] / [폴더 추가] 버튼을 쓰거나, 파일·폴더를 창에 끌어다 놓으세요.\n"
             "• 폴더는 하위 폴더까지 모두 포함됩니다.\n"
             "• 압축 파일(ZIP, CBZ, 7Z, CB7, TAR, TAR.GZ)을 넣으면 안의 이미지를 전부 변환합니다. (🗜 표시)\n"
+            "• 영상(MP4, MOV 등)도 넣을 수 있습니다. (🎬 표시, 설정은 [🎬 영상] 탭)\n"
             "• 목록에서 Delete 키로 선택한 항목을 지웁니다. 사진을 더블클릭하면 개별 자르기 창이 열리고, "
             "오른쪽 클릭 메뉴에서 결과·원본 파일 위치를 열 수 있습니다.\n"
             "• 설정을 고른 뒤 [▶ 변환 시작]을 누르세요. 결과가 원본보다 커진 파일은 주황색으로 표시됩니다."),
@@ -82,6 +85,40 @@ HELP_TOPICS = {
              "일부 사진만 자르려면 일괄은 '자르지 않음'으로 두고, 자를 사진만 개별로 지정하세요.\n"
              "• 오른쪽 클릭 메뉴: '이 사진은 자르지 않기', '일괄 설정대로 되돌리기'\n\n"
              "원본 파일은 잘리지 않습니다. 결과 파일만 잘립니다."),
+    "vfmt": ("영상 저장 형식",
+             "• H.264 (추천): 가장 널리 쓰이는 형식이라 휴대폰·PC·TV·메신저 어디서나 재생됩니다.\n"
+             "• AV1: 같은 화질에서 용량이 H.264 의 약 절반입니다 (실측 평균 −55%). 크롬·엣지·파이어폭스·안드로이드에서는 "
+             "재생되지만, 오래된 애플 기기(아이폰 15 Pro·M3 Mac 이전)와 일부 프로그램에서는 재생되지 않습니다.\n"
+             "• 둘 다: 웹사이트에 올릴 때 쓰는 방식입니다. 두 파일과 함께 '이름.video.html' 코드를 만들어 주는데, "
+             "이 코드를 쓰면 브라우저가 AV1 을 재생할 수 있으면 AV1 을, 아니면 H.264 를 자동으로 고릅니다.\n\n"
+             "결과는 모두 MP4 이고, 다운로드 도중에도 바로 재생되도록 정리됩니다."),
+    "vsmart": ("영상 스마트 최적화",
+               "영상 곳곳에서 짧은 구간 몇 개를 뽑아 여러 품질로 인코딩해 보고, VMAF(넷플릭스가 만든 사람 눈 기준 "
+               "화질 점수, 100점 만점)가 목표 이상인 가장 작은 설정을 찾은 뒤 전체를 인코딩합니다.\n\n"
+               "• 최고 화질 (VMAF 95, 추천): 원본과 거의 구분되지 않습니다.\n"
+               "• 균형 (VMAF 93) / 작은 용량 (VMAF 90): 용량이 더 작고, 자세히 보면 차이가 보일 수 있습니다.\n\n"
+               "• 이미 많이 압축된 영상은 원본 화질 자체의 한계 때문에 목표를 조금 낮춰 맞춥니다 (상태에 표시).\n"
+               "• 품질을 찾는 데 영상 길이와 상관없이 보통 20~40초가 더 걸립니다."),
+    "vcrf": ("영상 품질값 직접 지정",
+             "CRF 라는 품질값을 직접 정합니다 (H.264 기준 14~36, 낮을수록 고화질·큰 용량).\n"
+             "• 18~20: 원본과 거의 같음\n• 23: 일반적인 기본값\n• 28 이상: 용량 우선\n\n"
+             "AV1 을 고르면 같은 화질이 되도록 자동으로 환산합니다. 화질 측정을 하지 않아서 스마트 최적화보다 빠릅니다."),
+    "vsize": ("영상 크기 · 소리",
+              "• 해상도: 짧은 변 기준입니다. '1080p' 를 고르면 가로 영상은 1920×1080, 세로 영상은 1080×1920 처럼 "
+              "줄어듭니다. 원본이 더 작으면 그대로 둡니다. 해상도를 줄이면 용량이 가장 크게 줄어듭니다.\n"
+              "• 프레임: 60fps 영상을 30fps 로 줄이면 용량이 줄고 움직임은 조금 덜 부드러워집니다.\n"
+              "• 소리: '그대로'는 AAC·MP3 소리를 다시 압축하지 않고 그대로 넣습니다 (그 외 형식은 AAC 128k 로 변환).\n\n"
+              "회전 정보(휴대폰 세로 영상)는 자동으로 반영됩니다. 위치 등 메타데이터는 '저장'의 'EXIF 유지' 설정을 따릅니다."),
+    "vhdr": ("HDR 영상을 일반 화면용 색으로",
+             "아이폰 등으로 찍은 HDR 영상(HLG·HDR10·돌비비전)을 일반 화면용 색(SDR)으로 바꿉니다. "
+             "HDR 영상을 그대로 H.264 로 바꾸면 색이 바랜 것처럼 보이므로 켜 두는 것을 추천합니다. "
+             "HDR 이 아닌 영상에는 영향이 없습니다."),
+    "vkeep": ("줄지 않으면 원본 영상 유지",
+              "이미 효율적으로 압축된 영상은 화질을 유지하며 다시 압축하면 오히려 커집니다 "
+              "(실측: 1080p60 을 1Mbps 로 담은 영상은 2~3배 커짐).\n\n"
+              "켜 두면, 원본과 같은 형식(예: H.264 → H.264)이고 크기·프레임 변경이 없을 때 다시 압축하지 않고 "
+              "원본 영상을 그대로 MP4 에 담습니다 (웹 재생용 구조 정리·메타데이터 설정은 적용). "
+              "형식이 다르면(예: 아이폰 HEVC → H.264) 항상 변환합니다."),
     "noup": ("원본보다 크게 확대하지 않음",
              "켜져 있으면 입력한 크기보다 작은 이미지는 확대하지 않고 그대로 둡니다. "
              "확대하면 용량만 늘고 화질은 좋아지지 않기 때문에, 보통 켜 두세요."),
@@ -141,6 +178,13 @@ HELP_TEXT = """\
 • 설정은 프로그램 바로 옆의 'WebPConverter.settings.json'에 저장됩니다. 윈도우 레지스트리나 사용자 폴더에는 아무것도 남기지 않습니다. (압축 파일 처리 중에만 임시 폴더를 쓰고 끝나면 지웁니다)
 • 프로그램 폴더에 쓸 수 없으면(읽기 전용 USB, 'Program Files' 등) 설정이 사용자 폴더에 저장됩니다.
 • 맥: 다운로드한 앱을 압축 폴더 안에서 바로 실행하면 보안 때문에 읽기 전용이 되어 설정이 저장되지 않을 수 있습니다. 앱을 다른 폴더로 옮긴 뒤 실행하세요.
+
+■ 영상 (MP4, MOV, MKV, WebM, AVI 등)
+• 영상 설정은 아래 [🎬 영상] 탭에 있습니다. 기본은 H.264(MP4, 어디서나 재생) + 스마트 최적화(VMAF 95)입니다.
+• 사진·압축 파일을 먼저 처리한 뒤 영상을 하나씩 처리합니다. 1080p 영상은 보통 영상 길이의 1~2배 시간이 걸립니다.
+• 이미 효율적으로 압축된 영상은 다시 압축하지 않고 원본을 유지합니다 (설정에서 끌 수 있음).
+• AV1 은 용량이 약 절반이지만 오래된 애플 기기에서는 재생되지 않습니다. 웹사이트용이면 '둘 다'를 쓰세요.
+• 영상의 개별 자르기는 지원하지 않습니다. 목록에서 영상을 더블클릭하면 파일 위치가 열립니다.
 
 ■ 압축 파일 (ZIP, CBZ, 7Z, CB7, TAR, TAR.GZ)
 • 안의 이미지를 모두 변환해서 '이름_webp.zip'으로 저장합니다. 이미지가 아닌 파일은 그대로 들어갑니다.
@@ -208,6 +252,10 @@ RESIZE = [
     ("가로×세로 안에 맞춤", "fit"),
     ("가로×세로 꽉 채우기", "cover"),
 ]
+VLEVELS = [("최고 화질 (VMAF 95, 추천)", "best"), ("균형 (VMAF 93)", "balanced"), ("작은 용량 (VMAF 90)", "small")]
+VRES = [("원본 크기 유지", 0), ("4K (2160p)", 2160), ("1440p", 1440), ("1080p (풀HD)", 1080), ("720p (HD)", 720), ("480p", 480)]
+VFPS = [("원본 프레임", 0), ("60fps 이하", 60), ("30fps 이하", 30), ("24fps 이하", 24)]
+VAUDIO = [("그대로 (가능하면 복사)", "auto"), ("AAC 128k로 다시 압축", "aac"), ("소리 제거", "none")]
 CROPS = [
     ("자르지 않음", None), ("1:1 정사각형", (1, 1)), ("4:3", (4, 3)), ("3:2", (3, 2)), ("16:9", (16, 9)),
     ("4:5 (인스타 세로)", (4, 5)), ("2:3", (2, 3)), ("9:16 (세로 영상)", (9, 16)), ("직접 입력", "custom"),
@@ -233,8 +281,8 @@ class App:
     def __init__(self, root: tk.Tk):
         self.root = root
         root.title(APP_NAME + (" (포터블)" if PORTABLE else ""))
-        root.geometry("1000x740")
-        root.minsize(860, 620)
+        root.geometry("1000x770")
+        root.minsize(860, 650)
 
         self.items: dict[str, dict] = {}  # tree item id -> {path, kind, units, key, err}
         self.crops: dict[str, object] = {}  # 사진별 자르기: "none" 또는 (x0, y0, x1, y1). 없으면 일괄 설정대로
@@ -281,6 +329,15 @@ class App:
         self.v_crop_h = tk.StringVar(value="2")
         self.v_crop_anchor = tk.StringVar(value="center")
         self.v_crop_flip = tk.BooleanVar(value=True)
+        self.v_vcodec = tk.StringVar(value="h264")
+        self.v_vmode = tk.StringVar(value="smart")
+        self.v_vlevel = tk.StringVar(value=VLEVELS[0][0])
+        self.v_vcrf = tk.IntVar(value=23)
+        self.v_vres = tk.StringVar(value=VRES[0][0])
+        self.v_vfps = tk.StringVar(value=VFPS[0][0])
+        self.v_vaudio = tk.StringVar(value=VAUDIO[0][0])
+        self.v_vtonemap = tk.BooleanVar(value=True)
+        self.v_vkeep = tk.BooleanVar(value=True)
         self.v_status = tk.StringVar(value="이미지나 압축 파일을 추가하세요.")
 
     def _cfg_vars(self):
@@ -291,6 +348,9 @@ class App:
             "outmode": self.v_outmode, "outdir": self.v_outdir, "overwrite": self.v_overwrite,
             "arc_folder": self.v_arc_folder, "crop": self.v_crop, "crop_w": self.v_crop_w,
             "crop_h": self.v_crop_h, "crop_anchor": self.v_crop_anchor, "crop_flip": self.v_crop_flip,
+            "vcodec": self.v_vcodec, "vmode": self.v_vmode, "vlevel": self.v_vlevel, "vcrf": self.v_vcrf,
+            "vres": self.v_vres, "vfps": self.v_vfps, "vaudio": self.v_vaudio, "vtonemap": self.v_vtonemap,
+            "vkeep": self.v_vkeep,
         }
 
     def _load_config(self):
@@ -365,7 +425,17 @@ class App:
         # 설정
         opts = ttk.Frame(self.root)
         opts.pack(fill="x", padx=10, pady=6)
-        opts.columnconfigure((0, 1, 2), weight=1, uniform="o")
+        opts.columnconfigure(0, weight=2, uniform="o")
+        opts.columnconfigure(1, weight=1, uniform="o")
+        # 사진 / 영상 설정은 탭으로 나누고, '저장' 칸은 둘이 함께 쓴다
+        self.nb = ttk.Notebook(opts)
+        self.nb.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        tab_img = ttk.Frame(self.nb, padding=(4, 6, 4, 4))
+        tab_vid = ttk.Frame(self.nb, padding=(4, 6, 4, 4))
+        for t in (tab_img, tab_vid):
+            t.columnconfigure((0, 1), weight=1, uniform="t")
+        self.nb.add(tab_img, text="  사진  ")
+        self.nb.add(tab_vid, text="  🎬 영상  ")
 
         def row(parent, topic=None, indent=8, pady=(2, 2)):
             """한 줄 (왼쪽에 옵션, 오른쪽 끝에 [?])"""
@@ -376,15 +446,16 @@ class App:
         def qm(r, topic):
             self._qmark(r, topic).pack(side="right", padx=(6, 0))
 
-        def section(col, title, topic, padx):
-            hdr = ttk.Frame(opts)
+        def section(col, title, topic, padx, parent=None):
+            parent = parent or opts
+            hdr = ttk.Frame(parent)
             ttk.Label(hdr, text=" " + title + " ").pack(side="left")
             self._qmark(hdr, topic).pack(side="left", padx=(0, 4))
-            f = ttk.LabelFrame(opts, labelwidget=hdr)
+            f = ttk.LabelFrame(parent, labelwidget=hdr)
             f.grid(row=0, column=col, sticky="nsew", padx=padx)
             return f
 
-        f1 = section(0, "형식 · 압축", "fmt", (0, 6))
+        f1 = section(0, "형식 · 압축", "fmt", (0, 4), tab_img)
         r = row(f1, pady=(4, 0))
         ttk.Label(r, text="저장 형식:").pack(side="left")
         for t, v in (("WebP", "webp"), ("PNG", "png")):
@@ -415,7 +486,7 @@ class App:
                         command=self._update_mode_widgets).pack(side="left")
         qm(r, "lossless")
 
-        f2 = section(1, "크기 · 자르기", "resize", (6, 6))
+        f2 = section(1, "크기 · 자르기", "resize", (4, 0), tab_img)
         cb = ttk.Combobox(f2, values=[l for l, _ in RESIZE], textvariable=self.v_resize,
                           state="readonly", width=24)
         cb.pack(anchor="w", padx=8, pady=(6, 4))
@@ -451,7 +522,8 @@ class App:
         self.crop_hint = ttk.Label(f2, foreground="#888", wraplength=280, justify="left")
         self._update_crop_widgets()
 
-        f3 = section(2, "저장", "save", (6, 0))
+        self._build_video_tab(tab_vid, section, row, qm)
+        f3 = section(1, "저장", "save", (6, 0))
         r = row(f3, pady=(4, 0))
         ttk.Radiobutton(r, text="원본과 같은 폴더", value="same", variable=self.v_outmode,
                         command=self._update_out_widgets).pack(side="left")
@@ -486,6 +558,89 @@ class App:
         self.bt_start = ttk.Button(row, text="▶ 변환 시작", command=self.start)
         self.bt_start.pack(side="right")
         ttk.Button(row, text="결과 폴더 열기", command=self.open_output).pack(side="right", padx=6)
+
+    def _build_video_tab(self, tab, section, row, qm):
+        self.video_ok = vcore.available()
+        if not self.video_ok:
+            ttk.Label(tab, foreground="#c0392b", wraplength=560, justify="left",
+                      text="영상 변환에 필요한 ffmpeg 를 찾지 못했습니다. 설치 파일·포터블 판에는 함께 들어 있습니다. "
+                           "파이썬으로 실행 중이면 'pip install imageio-ffmpeg' 로 설치하세요. "
+                           "(그동안 영상 파일은 목록에 추가되지 않습니다)").grid(row=0, column=0, columnspan=2, sticky="w", padx=8, pady=8)
+            return
+        caps = vcore.capabilities()
+        g1 = section(0, "형식 · 압축", "vfmt", (0, 4), tab)
+        r = row(g1, pady=(4, 0))
+        ttk.Label(r, text="저장 형식:").pack(side="left")
+        for t, val in (("H.264", "h264"), ("AV1", "av1"), ("둘 다", "both")):
+            rb = ttk.Radiobutton(r, text=t, value=val, variable=self.v_vcodec, command=self._update_video_widgets)
+            rb.pack(side="left", padx=(8, 0))
+            if val != "h264" and not caps["av1"]:
+                rb.state(["disabled"])
+        self.lb_vfmt = ttk.Label(g1, foreground="#888", wraplength=290, justify="left")
+        self.lb_vfmt.pack(anchor="w", padx=8)
+        r = row(g1)
+        rb = ttk.Radiobutton(r, text="스마트 최적화 (추천)", value="smart", variable=self.v_vmode,
+                             command=self._update_video_widgets)
+        rb.pack(side="left")
+        if not caps["vmaf"]:
+            rb.state(["disabled"])
+            self.v_vmode.set("crf")
+        qm(r, "vsmart")
+        self.cb_vlevel = ttk.Combobox(g1, values=[l for l, _ in VLEVELS], textvariable=self.v_vlevel,
+                                      state="readonly", width=24)
+        self.cb_vlevel.pack(anchor="w", padx=28)
+        r = row(g1)
+        ttk.Radiobutton(r, text="품질값 직접 지정", value="crf", variable=self.v_vmode,
+                        command=self._update_video_widgets).pack(side="left")
+        qm(r, "vcrf")
+        qrow = ttk.Frame(g1)
+        qrow.pack(anchor="w", padx=28, fill="x", pady=(0, 6))
+        self.sc_vcrf = ttk.Scale(qrow, from_=14, to=36, orient="horizontal", length=120,
+                                 command=lambda val: self.v_vcrf.set(int(float(val))))
+        self.sc_vcrf.set(self.v_vcrf.get())
+        self.sc_vcrf.pack(side="left")
+        ttk.Label(qrow, textvariable=self.v_vcrf, width=3).pack(side="left", padx=4)
+        ttk.Label(qrow, text="낮을수록 고화질", foreground="#888").pack(side="left")
+
+        g2 = section(1, "크기 · 소리", "vsize", (4, 0), tab)
+        for label, var, values in (("해상도:", self.v_vres, VRES), ("프레임:", self.v_vfps, VFPS),
+                                   ("소리:", self.v_vaudio, VAUDIO)):
+            r = row(g2, pady=(4, 0))
+            ttk.Label(r, text=label, width=7).pack(side="left")
+            ttk.Combobox(r, values=[l for l, _ in values], textvariable=var, state="readonly",
+                         width=20).pack(side="left")
+        r = row(g2, pady=(6, 0))
+        cb = ttk.Checkbutton(r, text="HDR 영상을 일반 화면용 색으로", variable=self.v_vtonemap)
+        cb.pack(side="left")
+        if not caps["tonemap"]:
+            cb.state(["disabled"])
+        qm(r, "vhdr")
+        r = row(g2, pady=(2, 6))
+        ttk.Checkbutton(r, text="줄지 않으면 원본 영상 유지", variable=self.v_vkeep).pack(side="left")
+        qm(r, "vkeep")
+        self._update_video_widgets()
+
+    def _update_video_widgets(self):
+        if not getattr(self, "video_ok", False):
+            return
+        av1_note = "" if vcore.capabilities()["av1"] == "svt" else " · 이 컴퓨터에서는 AV1 변환이 느림"
+        self.lb_vfmt.configure(text={
+            "h264": "MP4 · 어디서나 재생 (추천)",
+            "av1": "MP4 · 같은 화질에서 용량 약 절반 · 오래된 애플 기기는 재생 안 됨" + av1_note,
+            "both": "웹 게시용: H.264·AV1 두 파일 + <video> HTML 코드" + av1_note,
+        }[self.v_vcodec.get()])
+        m = self.v_vmode.get()
+        self.cb_vlevel.configure(state="readonly" if m == "smart" else "disabled")
+        self.sc_vcrf.state(["!disabled"] if m == "crf" else ["disabled"])
+
+    def _video_settings(self, out_dir: Optional[str]) -> "vcore.VideoSettings":
+        return vcore.VideoSettings(
+            codec=self.v_vcodec.get(), mode=self.v_vmode.get(),
+            level=dict(VLEVELS).get(self.v_vlevel.get(), "best"), crf=int(self.v_vcrf.get()),
+            max_short_side=dict(VRES).get(self.v_vres.get(), 0), max_fps=dict(VFPS).get(self.v_vfps.get(), 0),
+            audio=dict(VAUDIO).get(self.v_vaudio.get(), "auto"), keep_metadata=self.v_meta.get(),
+            tonemap_hdr=self.v_vtonemap.get(), keep_original_if_bigger=self.v_vkeep.get(),
+            output_dir=out_dir, overwrite=self.v_overwrite.get())
 
     def _update_mode_widgets(self):
         self.lb_fmt.configure(text=(
@@ -622,9 +777,13 @@ class App:
         if s.overwrite:
             w.append("'같은 이름 파일 덮어쓰기'가 켜져 있습니다. 저장 위치에 같은 이름의 결과 파일이 있으면 "
                      "복구할 수 없게 덮어씁니다.")
-        if s.keep_metadata and (files or archives):
-            w.append("'EXIF 유지'가 켜져 있어 사진의 촬영 위치(GPS)가 결과에도 남습니다. "
+        videos = [it for _, it in jobs if it["kind"] == "video"]
+        if s.keep_metadata and (files or archives or videos):
+            w.append("'EXIF 유지'가 켜져 있어 사진·영상의 촬영 위치(GPS)가 결과에도 남습니다. "
                      "공유·업로드용이면 옵션을 끄세요.")
+        if videos and self.v_vcodec.get() == "av1":
+            w.append(f"영상 {len(videos)}개를 AV1 로만 저장합니다. 오래된 애플 기기(아이폰 15 Pro·M3 Mac 이전)와 "
+                     "일부 프로그램에서는 재생되지 않습니다. 어디서나 재생돼야 하면 H.264 나 '둘 다'를 고르세요.")
         if archives:
             n_img = sum(it["units"] for it in archives)
             w.append(f"압축 파일 {len(archives)}개(안에 이미지 {n_img:,}장)는 임시로 풀어서 처리합니다. "
@@ -658,18 +817,28 @@ class App:
             skipped = core.find_unsupported_archives(paths)
             if skipped:
                 self.q.put(("notice", None, skipped))
-            for f in core.collect_files(paths):
+            vexts = vcore.VIDEO_EXTS if getattr(self, "video_ok", False) else ()
+            for f in core.collect_files(paths, extra_exts=vexts):
                 try:
                     key = str(f.resolve())
                     size = f.stat().st_size
-                    if core.is_archive(f):
+                    if f.suffix.lower() in vexts:
+                        try:  # 진행률은 영상 길이(초)만큼의 단위로 셈
+                            pr = vcore.probe(f)
+                            w, h = pr.display_size
+                            m, sec = divmod(int(round(pr.duration)), 60)
+                            batch.append((key, f, "video", size, max(1, int(round(pr.duration))), None,
+                                          f"{w}×{h} · {m}:{sec:02d}"))
+                        except Exception as e:  # noqa: BLE001
+                            batch.append((key, f, "video", size, 1, str(e) or "영상을 읽을 수 없습니다", ""))
+                    elif core.is_archive(f):
                         try:
                             n_img, n_other = core.archive_listing(f)
-                            batch.append((key, f, "archive", size, n_img, None))
+                            batch.append((key, f, "archive", size, n_img, None, ""))
                         except Exception:
-                            batch.append((key, f, "archive", size, 0, "압축 파일이 손상되었거나 읽을 수 없습니다"))
+                            batch.append((key, f, "archive", size, 0, "압축 파일이 손상되었거나 읽을 수 없습니다", ""))
                     else:
-                        batch.append((key, f, "file", size, 1, None))
+                        batch.append((key, f, "file", size, 1, None, ""))
                 except OSError:
                     continue
                 if len(batch) >= 300:
@@ -681,13 +850,15 @@ class App:
         threading.Thread(target=scan, daemon=True).start()
 
     def _insert_rows(self, batch):
-        for key, f, kind, size, n_img, err in batch:
+        for key, f, kind, size, n_img, err, info in batch:
             if key in self.known:
                 continue
             self.known.add(key)
             if kind == "archive":
                 values = (f"🗜 {f.name}", f"이미지 {n_img:,}장", core.human(size), "", "",
                           err or "대기 (압축 파일)")
+            elif kind == "video":
+                values = (f"🎬 {f.name}", info, core.human(size), "", "", err or "대기 (영상)")
             else:
                 values = (f.name, "", core.human(size), "", "", "대기")
             iid = self.tree.insert("", "end", values=values, tags=("err",) if err else ())
@@ -696,19 +867,21 @@ class App:
 
     def _update_count(self):
         n_file = sum(1 for it in self.items.values() if it["kind"] == "file")
+        n_vid = sum(1 for it in self.items.values() if it["kind"] == "video")
         arcs = [it for it in self.items.values() if it["kind"] == "archive"]
-        msg = f"이미지 {n_file:,}개"
+        msg = f"이미지 {n_file:,}개" + (f" + 영상 {n_vid:,}개" if n_vid else "")
         if arcs:
             msg += f" + 압축 파일 {len(arcs)}개 (안에 이미지 {sum(it['units'] for it in arcs):,}장)"
-        self.v_status.set(msg if self.items else "이미지나 압축 파일을 추가하세요.")
+        self.v_status.set(msg if self.items else "이미지·영상·압축 파일을 추가하세요.")
 
     def add_files(self):
-        exts = " ".join(f"*{e}" for e in sorted(core.SUPPORTED_EXTS | core.ARCHIVE_EXTS))
+        vexts = vcore.VIDEO_EXTS if getattr(self, "video_ok", False) else set()
+        exts = " ".join(f"*{e}" for e in sorted(core.SUPPORTED_EXTS | core.ARCHIVE_EXTS | vexts))
         if IS_MAC:  # macOS 대화상자는 대문자 확장자를 따로 적어야 하는 경우가 있음
             exts += " " + exts.upper()
         paths = filedialog.askopenfilenames(
-            title="이미지 또는 압축 파일 선택",
-            filetypes=[("이미지·압축 파일", exts), ("모든 파일", "*")])
+            title="이미지·영상·압축 파일 선택",
+            filetypes=[("이미지·영상·압축 파일", exts), ("모든 파일", "*")])
         if paths:
             self.add_paths(paths)
 
@@ -909,7 +1082,7 @@ class App:
             return
         jobs = [(iid, it) for iid, it in self.items.items() if not it["err"]]
         if not jobs:
-            messagebox.showinfo(APP_NAME, "변환할 이미지나 압축 파일을 먼저 추가하세요.")
+            messagebox.showinfo(APP_NAME, "변환할 이미지·영상·압축 파일을 먼저 추가하세요.")
             return
         try:
             s = self._settings()
@@ -940,11 +1113,12 @@ class App:
                 self.tree.set(iid, col, "")
             self.tree.set(iid, "status", "대기")
         self.v_status.set(f"변환 중… 0 / {self.total_units:,}장")
-        threading.Thread(target=self._run, args=(jobs, s, self.v_arc_folder.get(), dict(self.crops)),
+        vs = self._video_settings(s.output_dir) if getattr(self, "video_ok", False) else None
+        threading.Thread(target=self._run, args=(jobs, s, self.v_arc_folder.get(), dict(self.crops), vs),
                          daemon=True).start()
 
     # 백그라운드: 모든 CPU 코어로 처리 (Pillow 인코더는 GIL 을 풀기 때문에 스레드로 충분히 병렬화됨)
-    def _run(self, jobs, s, arc_folder, crops):
+    def _run(self, jobs, s, arc_folder, crops, vs=None):
         post = self.q.put
         workers = core.cpu_workers()
         core.set_big_image_limit(2)
@@ -978,10 +1152,12 @@ class App:
             finally:
                 slots.release()
 
-        archives = []
+        archives, videos = [], []
         for iid, it in jobs:
             if it["kind"] == "file":
                 cpu.submit(file_job, iid, it["path"])
+            elif it["kind"] == "video":
+                videos.append((iid, it["path"]))
             else:
                 archives.append((iid, it["path"]))
 
@@ -1012,6 +1188,16 @@ class App:
             post(("skip", iid, None))  # 취소로 시작하지 못한 압축 파일
         cpu.shutdown(wait=True)
         pack.shutdown(wait=True)
+
+        # 영상: ffmpeg 가 혼자서 모든 코어를 쓰므로 하나씩 처리
+        for iid, path in videos:
+            if self.cancel.is_set() or vs is None:
+                post(("skip", iid, None))
+                continue
+            post(("start", iid, None))
+            r = vcore.convert_video(path, vs, progress=lambda f, what, iid=iid: post(("vprog", iid, (f, what))),
+                                    cancel=self.cancel)
+            post(("done", iid, r))
 
     def _poll(self):
         handled = 0
@@ -1052,6 +1238,13 @@ class App:
                         self.ticked[iid] += 1
                         self._advance(1)
                     self.tree.set(iid, "status", f"변환 중 {self.ticked[iid]:,} / {self.expected[iid]:,}")
+                elif kind == "vprog":
+                    frac, what = r
+                    want = min(self.expected[iid] - 1, int(frac * self.expected[iid]))
+                    if want > self.ticked[iid]:
+                        self._advance(want - self.ticked[iid])
+                        self.ticked[iid] = want
+                    self.tree.set(iid, "status", f"{what} {frac:.0%}")
                 elif kind == "packing":
                     self.tree.set(iid, "status", "압축 파일로 묶는 중…" if not self.v_arc_folder.get() else "정리 중…")
                 elif kind in ("done", "skip"):
@@ -1084,12 +1277,16 @@ class App:
 
     def _update_progress_text(self):
         el = time.time() - self.t_start
-        msg = f"변환 중… {self.done_units:,} / {self.total_units:,}장"
+        has_video = any(self.items.get(i, {}).get("kind") == "video" for i in self.expected)
+        if has_video:  # 영상이 섞이면 '장' 단위가 맞지 않으므로 전체 진행률로 표시
+            msg = f"변환 중… {self.done_units / max(1, self.total_units):.0%}"
+        else:
+            msg = f"변환 중… {self.done_units:,} / {self.total_units:,}장"
         if self.done_units and el > 2:
             rate = self.done_units / el
             left = (self.total_units - self.done_units) / rate
             eta = f"{left / 60:.0f}분" if left >= 90 else f"{left:.0f}초"
-            msg += f"  ·  {rate:.1f}장/초  ·  남은 시간 약 {eta}"
+            msg += (f"  ·  남은 시간 약 {eta}" if has_video else f"  ·  {rate:.1f}장/초  ·  남은 시간 약 {eta}")
         self.v_status.set(msg)
 
     def _show_result(self, iid, r: core.Result):
@@ -1105,10 +1302,14 @@ class App:
             return
         self.sum_orig += r.orig_bytes
         self.sum_new += r.new_bytes
-        if self.items[iid]["kind"] == "file":
+        kind = self.items[iid]["kind"]
+        if kind in ("file", "video"):
             dim = f"{r.orig_size[0]}×{r.orig_size[1]}"
             if tuple(r.new_size) != tuple(r.orig_size):
                 dim += f" → {r.new_size[0]}×{r.new_size[1]}"
+            if kind == "video":
+                m, sec = divmod(int(round(r.duration)), 60)
+                dim += f" · {m}:{sec:02d}"
             self.tree.set(iid, "dim", dim)
             status = f"완료 · {r.detail}"
         else:
@@ -1129,7 +1330,8 @@ class App:
         if self.cancelled_rows:
             msg = f"중지됨: 완료 {ok:,}개, 취소 {self.cancelled_rows:,}개 ({el:.0f}초)"
         else:
-            msg = f"완료: {ok:,}개 ({self.done_units:,}장, {el:.0f}초)"
+            n_v = sum(1 for i in self.results if self.items.get(i, {}).get("kind") == "video")
+            msg = (f"완료: {ok:,}개 ({el:.0f}초)" if n_v else f"완료: {ok:,}개 ({self.done_units:,}장, {el:.0f}초)")
         if self.sum_orig:
             msg += (f"  ·  {core.human(self.sum_orig)} → {core.human(self.sum_new)}"
                     f"  ({1 - self.sum_new / self.sum_orig:.0%} 절감)")

@@ -10,7 +10,7 @@ pip install --upgrade pip
 pip install -r requirements.txt pyinstaller
 pyinstaller --noconfirm --clean --windowed --name WebPConverter \
   --osx-bundle-identifier com.local.webpconverter \
-  --collect-all tkinterdnd2 --collect-all pillow_heif --collect-all oxipng --collect-all imagequant --collect-all py7zr app.py
+  --collect-all tkinterdnd2 --collect-all pillow_heif --collect-all oxipng --collect-all imagequant --collect-all py7zr --collect-all imageio_ffmpeg app.py
 mkdir -p dist/pack/WebPConverter-macOS
 cp -R dist/WebPConverter.app dist/pack/WebPConverter-macOS/
 cp PORTABLE.txt dist/pack/WebPConverter-macOS/사용법.txt

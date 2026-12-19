@@ -40,7 +40,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $opts = "--noconfirm --windowed --name WebPConverter --collect-all tkinterdnd2 --collect-all pillow_heif --collect-all oxipng --collect-all imagequant --collect-all py7zr"
+          $opts = "--noconfirm --windowed --name WebPConverter --collect-all tkinterdnd2 --collect-all pillow_heif --collect-all oxipng --collect-all imagequant --collect-all py7zr --collect-all imageio_ffmpeg"
           # 1) 폴더형 포터블 (시작이 빠름, 추천)
           Invoke-Expression "pyinstaller $opts --onedir app.py"
           Copy-Item PORTABLE.txt dist/WebPConverter/사용법.txt
@@ -61,7 +61,7 @@ jobs:
       - name: Build (macOS)
         if: runner.os == 'macOS'
         run: |
-          pyinstaller --noconfirm --windowed --name WebPConverter --osx-bundle-identifier com.local.webpconverter --collect-all tkinterdnd2 --collect-all pillow_heif --collect-all oxipng --collect-all imagequant --collect-all py7zr app.py
+          pyinstaller --noconfirm --windowed --name WebPConverter --osx-bundle-identifier com.local.webpconverter --collect-all tkinterdnd2 --collect-all pillow_heif --collect-all oxipng --collect-all imagequant --collect-all py7zr --collect-all imageio_ffmpeg app.py
           mkdir -p pack/WebPConverter-macOS
           cp -R dist/WebPConverter.app pack/WebPConverter-macOS/
           cp PORTABLE.txt pack/WebPConverter-macOS/사용법.txt

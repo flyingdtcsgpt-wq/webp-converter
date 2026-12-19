@@ -10,7 +10,7 @@ python -m venv .venv || goto :err
 call .venv\Scripts\activate.bat
 python -m pip install --upgrade pip
 pip install -r requirements.txt pyinstaller || goto :err
-set OPTS=--noconfirm --clean --windowed --name WebPConverter --collect-all tkinterdnd2 --collect-all pillow_heif --collect-all oxipng --collect-all imagequant --collect-all py7zr
+set OPTS=--noconfirm --clean --windowed --name WebPConverter --collect-all tkinterdnd2 --collect-all pillow_heif --collect-all oxipng --collect-all imagequant --collect-all py7zr --collect-all imageio_ffmpeg
 
 REM 1) 폴더형 (시작이 빠름)
 pyinstaller %OPTS% --onedir app.py || goto :err
